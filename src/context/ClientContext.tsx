@@ -16,6 +16,7 @@ import {
   UserProfile,
 } from "@/models/types";
 import { defaultIngredients } from "@/utils/defaultIngredients";
+import { normalizeAttendanceDateKey } from "@/utils/date";
 import { translations } from "@/utils/i18n";
 import {
   collection,
@@ -168,7 +169,7 @@ export function ClientProvider({ children }: { children: ReactNode }) {
     const unsubProfile = onSnapshot(profileRef, (snap) => setUserProfile(snap.exists() ? snap.data() as UserProfile : baseProfile));
     const unsubClients = onSnapshot(collection(db, "users", uid, "clients"), (snap) => setClients(snap.docs.map((d) => d.data() as Client)));
     const unsubRecords = onSnapshot(collection(db, "users", uid, "records"), (snap) => setRecords(snap.docs.map((d) => d.data() as ProgressRecord)));
-    const unsubAttendance = onSnapshot(collection(db, "users", uid, "attendance"), (snap) => setAttendance(snap.docs.map((d) => d.data() as AttendanceRecord)));
+    const unsubAttendance = onSnapshot(collection(db, "users", uid, "attendance"), (snap) => setAttendance(snap.docs.map((d) => ({ ...(d.data() as AttendanceRecord), id: d.id }))));
     const unsubPayments = onSnapshot(collection(db, "users", uid, "payments"), (snap) => setPayments(snap.docs.map((d) => d.data() as PaymentRecord)));
     const unsubSettings = onSnapshot(doc(db, "users", uid, "settings", "app_settings"), (snap) => {
       const localBranding = typeof window === "undefined" ? null : localStorage.getItem(`branding_${uid}`);
@@ -300,12 +301,13 @@ export function ClientProvider({ children }: { children: ReactNode }) {
     },
     toggleAttendance: async (clientId: string, date: string, notes?: string, forceStatus?: boolean) => {
       const uid = assertUser();
-      const existing = attendance.find((a) => a.clientId === clientId && a.date === date);
-      const id = existing ? existing.id : `${clientId}_${date}`;
+      const normalizedDate = normalizeAttendanceDateKey(date) || date;
+      const existing = attendance.find((a) => a.clientId === clientId && normalizeAttendanceDateKey(a.date) === normalizedDate);
+      const id = existing ? existing.id : `${clientId}_${normalizedDate}`;
       await setDoc(doc(db, "users", uid, "attendance", id), {
         id,
         clientId,
-        date,
+        date: normalizedDate,
         attended: forceStatus !== undefined ? forceStatus : existing ? !existing.attended : true,
         notes: notes ?? existing?.notes ?? "",
       });

@@ -69,6 +69,14 @@ button:disabled {
   word-break: break-word;
 }
 
+.khmer-label {
+  font-family: "Noto Sans Khmer", "Khmer OS Siemreap", "Khmer Sangam MN", Arial, sans-serif;
+  line-height: 1.45;
+  letter-spacing: 0;
+  overflow-wrap: anywhere;
+  word-break: normal;
+}
+
 .mobile-tabbar {
   min-height: calc(68px + env(safe-area-inset-bottom));
 }

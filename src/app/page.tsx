@@ -8,6 +8,18 @@ import { AttendanceRecord, Client, FoodLibraryItem, GoalType, PaymentRecord, Pay
 import { checkPaymentStatus, generatePaymentQR, KHQRResponse } from "@/services/bakongService";
 import { calculateBMI, calculateBMR, calculateEstimatedWeeks, getHealthyWeightRange } from "@/utils/bmrEngine";
 import { uploadImageToCloudinary } from "@/utils/cloudinary";
+import {
+  formatDisplayDate,
+  formatLocalDateKey,
+  formatLocalMonthKey,
+  getMonthCalendarGrid,
+  localDateToISOString,
+  normalizeAttendanceDateKey,
+  parseLocalDate,
+  shiftLocalMonth,
+  startOfLocalMonth,
+  toDateInputValue,
+} from "@/utils/date";
 import { downloadElementImage, downloadUrl, safeFileName, shareElementImage } from "@/utils/export";
 import { getAccessStatus, TRIAL_DAYS } from "@/utils/accessStatus";
 import {
@@ -70,22 +82,16 @@ type View =
   | { name: "admin-users"; filter: AdminFilter; title: string };
 
 type AdminFilter = "all" | "today" | "week" | "paid" | "trial" | "expired";
+type BeforeInstallPromptEvent = Event & {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: "accepted" | "dismissed"; platform: string }>;
+};
 
 const cls = (...values: Array<string | false | undefined>) => values.filter(Boolean).join(" ");
 
-const dateInput = (value?: string) => {
-  if (!value) return new Date().toISOString().slice(0, 10);
-  return new Date(value).toISOString().slice(0, 10);
-};
+const dateInput = toDateInputValue;
 
-const localDateToISOString = (value: string) => new Date(`${value}T12:00:00`).toISOString();
-
-const formatDate = (value?: string, locale = "en-GB") => {
-  if (!value) return "-";
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return "-";
-  return date.toLocaleDateString(locale, { day: "numeric", month: "short", year: "numeric" });
-};
+const formatDate = formatDisplayDate;
 
 const Button = ({
   children,
@@ -198,6 +204,11 @@ function AppRoot() {
   const [view, setView] = useState<View>({ name: "clients" });
 
   useEffect(() => {
+    if (!("serviceWorker" in navigator)) return;
+    navigator.serviceWorker.register("/sw.js").catch(() => undefined);
+  }, []);
+
+  useEffect(() => {
     const preventDefault = (event: Event) => event.preventDefault();
     const preventTouchZoom = (event: globalThis.TouchEvent) => {
       if ((event.target as Element | null)?.closest?.("[data-photo-gesture='true']")) return;
@@ -223,14 +234,25 @@ function AppRoot() {
     };
   }, []);
 
-  if (loading) return <CenterLoader labelKey="loadingAccount" />;
-  if (!user) return <AuthScreens />;
-  if (!settingsLoaded) return <CenterLoader labelKey="syncingData" />;
+  if (loading) return <AppWithInstallPrompt><CenterLoader labelKey="loadingAccount" /></AppWithInstallPrompt>;
+  if (!user) return <AppWithInstallPrompt><AuthScreens /></AppWithInstallPrompt>;
+  if (!settingsLoaded) return <AppWithInstallPrompt><CenterLoader labelKey="syncingData" /></AppWithInstallPrompt>;
 
   return (
-    <AccessGate>
-      <MainShell view={view} setView={setView} />
-    </AccessGate>
+    <AppWithInstallPrompt>
+      <AccessGate>
+        <MainShell view={view} setView={setView} />
+      </AccessGate>
+    </AppWithInstallPrompt>
+  );
+}
+
+function AppWithInstallPrompt({ children }: { children: ReactNode }) {
+  return (
+    <>
+      {children}
+      <PwaInstallPrompt />
+    </>
   );
 }
 
@@ -480,6 +502,92 @@ function MainShell({ view, setView }: { view: View; setView: (view: View) => voi
   );
 }
 
+function PwaInstallPrompt() {
+  const [promptEvent, setPromptEvent] = useState<BeforeInstallPromptEvent | null>(null);
+  const [visible, setVisible] = useState(false);
+  const [isIos, setIsIos] = useState(false);
+  const [isChrome, setIsChrome] = useState(false);
+
+  useEffect(() => {
+    const nav = navigator as Navigator & { standalone?: boolean };
+    const isStandalone = window.matchMedia("(display-mode: standalone)").matches || nav.standalone === true;
+    const isAppleTouch = /iphone|ipad|ipod/i.test(navigator.userAgent);
+    const isChromeBrowser = /chrome|crios/i.test(navigator.userAgent) && !/edg|opr|samsungbrowser/i.test(navigator.userAgent);
+    const dismissed = localStorage.getItem("clienttracking_install_dismissed_v2") === "true";
+
+    setIsIos(isAppleTouch);
+    setIsChrome(isChromeBrowser);
+    const fallbackTimer = !isStandalone && !dismissed ? window.setTimeout(() => setVisible(true), 1200) : undefined;
+
+    const onBeforeInstallPrompt = (event: Event) => {
+      event.preventDefault();
+      if (!dismissed) {
+        setPromptEvent(event as BeforeInstallPromptEvent);
+        setVisible(true);
+      }
+    };
+    const onInstalled = () => {
+      setVisible(false);
+      setPromptEvent(null);
+      localStorage.setItem("clienttracking_install_dismissed_v2", "true");
+    };
+
+    window.addEventListener("beforeinstallprompt", onBeforeInstallPrompt);
+    window.addEventListener("appinstalled", onInstalled);
+    return () => {
+      if (fallbackTimer) window.clearTimeout(fallbackTimer);
+      window.removeEventListener("beforeinstallprompt", onBeforeInstallPrompt);
+      window.removeEventListener("appinstalled", onInstalled);
+    };
+  }, []);
+
+  const dismiss = () => {
+    localStorage.setItem("clienttracking_install_dismissed_v2", "true");
+    setVisible(false);
+  };
+
+  const install = async () => {
+    if (!promptEvent) return;
+    await promptEvent.prompt();
+    const choice = await promptEvent.userChoice;
+    if (choice.outcome === "accepted") dismiss();
+    setPromptEvent(null);
+  };
+
+  if (!visible) return null;
+
+  const helpText = promptEvent
+    ? "Add it to your home screen or desktop and open it like an app."
+    : isIos
+      ? "Tap Share, then Add to Home Screen to open it like an app."
+      : isChrome
+        ? "Open Chrome menu, then choose Add to Home screen or Install app."
+        : "Use your browser menu to add this app to your home screen.";
+
+  return (
+    <div className="fixed inset-x-3 bottom-[calc(88px+env(safe-area-inset-bottom))] z-[70] mx-auto max-w-lg rounded-xl border border-[#3a3a3c] bg-[#1e1e1e] p-3 shadow-2xl lg:bottom-5 lg:left-auto lg:right-5 lg:mx-0 lg:w-[380px]">
+      <div className="flex items-start gap-3">
+        <div className="grid h-11 w-11 shrink-0 place-items-center rounded-lg bg-[#ccff00] text-black">
+          <Download size={22} />
+        </div>
+        <div className="min-w-0 flex-1">
+          <h2 className="text-sm font-black">Install ClientTracking</h2>
+          <p className="mt-1 text-xs leading-relaxed text-[#a0a0a5]">
+            {helpText}
+          </p>
+          <div className="mt-3 flex gap-2">
+            {promptEvent && <Button onClick={install} className="min-h-10 px-3 py-1.5 text-xs">Install</Button>}
+            <Button variant="ghost" onClick={dismiss} className="min-h-10 px-3 py-1.5 text-xs">Later</Button>
+          </div>
+        </div>
+        <button type="button" aria-label="Close install prompt" onClick={dismiss} className="grid h-9 w-9 shrink-0 place-items-center rounded-lg text-[#a0a0a5] hover:bg-[#2c2c2e]">
+          <X size={18} />
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function renderView(view: View, setView: (view: View) => void) {
   switch (view.name) {
     case "clients": return <ClientsScreen setView={setView} />;
@@ -501,7 +609,7 @@ function renderView(view: View, setView: (view: View) => void) {
 function Header({ title, back, right }: { title: string; back?: () => void; right?: ReactNode }) {
   const { t } = useClients();
   return (
-    <header className="sticky top-0 z-20 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 bg-[#121212]/95 px-5 py-5 pt-8 backdrop-blur lg:static lg:px-8">
+    <header className="sticky top-0 z-20 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 bg-[#121212]/95 px-5 pb-5 pt-[calc(14px+env(safe-area-inset-top))] backdrop-blur lg:static lg:px-8 lg:pt-8">
       <div className="flex min-w-0 items-center gap-3 overflow-hidden">
         {back && <IconButton label={t("back")} onClick={back}><ArrowLeft size={20} /></IconButton>}
         <h1 className="break-anywhere min-w-0 text-xl font-black leading-tight sm:text-2xl lg:text-4xl">{title}</h1>
@@ -935,7 +1043,7 @@ function ClientDetailScreen({ setView, clientId }: { setView: (view: View) => vo
             <div><p className="text-3xl">🥩</p><p className="text-xs text-[#a0a0a5]">{t("meat")}</p></div>
             <div><p className="text-3xl">🥦</p><p className="text-xs text-[#a0a0a5]">{t("vegetables")}</p></div>
             <div><p className="text-3xl">🍎</p><p className="text-xs text-[#a0a0a5]">{t("fruitsLabel")}</p></div>
-            <div><p className="text-3xl">🍞</p><p className="text-xs text-[#a0a0a5]">{t("carbsLabel")}</p></div>
+            <div><p className="text-3xl">🍞</p><p className="khmer-label text-xs text-[#a0a0a5]">{t("carbsLabel")}</p></div>
           </div>
           <Button className="w-full" onClick={() => setView({ name: "meal", clientId })}>{t("generateMealPlanBtn")}</Button>
         </Card>
@@ -1013,7 +1121,7 @@ function ClientDetailScreen({ setView, clientId }: { setView: (view: View) => vo
       {configOpen && <ClientConfigModal client={client} close={() => setConfigOpen(false)} save={editClient} />}
       {reportOpen && <ExportImageModal title={t("reportShareClient")} targetRef={reportRef} fileName={safeFileName(client.name, "progress-report")} close={() => setReportOpen(false)} />}
       {compareOpen && beforeRecord && afterRecord && (
-        <div className="fixed inset-0 z-[100] overscroll-none bg-black/80 p-2 [touch-action:none] sm:p-5">
+        <div className="fixed inset-0 z-[100] overscroll-none bg-black/80 px-2 pb-2 pt-[calc(10px+env(safe-area-inset-top))] [touch-action:none] sm:p-5">
           <div className="mx-auto flex h-full w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-[#3a3a3c] bg-[#1e1e1e] p-3 shadow-2xl sm:p-5">
             <div className="mb-4 flex items-start justify-between gap-3">
               <div>
@@ -1049,20 +1157,41 @@ function ClientDetailScreen({ setView, clientId }: { setView: (view: View) => vo
 
 function ComparePane({ label, record, index, zoom, setZoom }: { label: string; record: ProgressRecord; index: number; zoom: number; setZoom: (value: number) => void }) {
   const src = record.photoUris?.[index] || record.photoUris?.[0];
-  const pinchStart = useRef<{ distance: number; zoom: number } | null>(null);
+  const paneRef = useRef<HTMLDivElement>(null);
+  const zoomRef = useRef(zoom);
+  const moveRef = useRef({ x: 0, y: 0 });
+  const pinchStart = useRef<{ distance: number; zoom: number; moveX: number; moveY: number; centerX: number; centerY: number } | null>(null);
   const panStart = useRef<{ x: number; y: number; moveX: number; moveY: number } | null>(null);
   const [move, setMove] = useState({ x: 0, y: 0 });
+  const [gesturing, setGesturing] = useState(false);
 
   useEffect(() => {
-    setMove({ x: 0, y: 0 });
+    zoomRef.current = zoom;
+    if (zoom <= 1) setSmoothMove({ x: 0, y: 0 });
+  }, [zoom]);
+
+  useEffect(() => {
+    setSmoothMove({ x: 0, y: 0 });
     pinchStart.current = null;
     panStart.current = null;
+    setGesturing(false);
   }, [src]);
 
-  const clampZoom = (value: number) => Math.min(3, Math.max(1, Number(value.toFixed(2))));
-  const clampMove = (value: number, scale: number) => {
-    const limit = 120 * scale;
-    return Math.max(-limit, Math.min(limit, value));
+  function setSmoothMove(value: { x: number; y: number }) {
+    moveRef.current = value;
+    setMove(value);
+  }
+
+  const clampZoom = (value: number) => Math.min(4, Math.max(1, value));
+  const clampMove = (value: { x: number; y: number }, scale: number) => {
+    const rect = paneRef.current?.getBoundingClientRect();
+    if (!rect || scale <= 1) return { x: 0, y: 0 };
+    const limitX = Math.max(0, (rect.width * (scale - 1)) / 2);
+    const limitY = Math.max(0, (rect.height * (scale - 1)) / 2);
+    return {
+      x: Math.max(-limitX, Math.min(limitX, value.x)),
+      y: Math.max(-limitY, Math.min(limitY, value.y)),
+    };
   };
   const touchDistance = (touches: TouchEvent<HTMLDivElement>["touches"]) => {
     const first = touches[0];
@@ -1070,74 +1199,109 @@ function ComparePane({ label, record, index, zoom, setZoom }: { label: string; r
     if (!first || !second) return 0;
     return Math.hypot(first.clientX - second.clientX, first.clientY - second.clientY);
   };
+  const touchCenter = (touches: TouchEvent<HTMLDivElement>["touches"]) => {
+    const rect = paneRef.current?.getBoundingClientRect();
+    const first = touches[0];
+    const second = touches[1];
+    if (!rect || !first || !second) return { x: 0, y: 0 };
+    return {
+      x: (first.clientX + second.clientX) / 2 - rect.left - rect.width / 2,
+      y: (first.clientY + second.clientY) / 2 - rect.top - rect.height / 2,
+    };
+  };
+  const setSmoothZoom = (value: number) => {
+    const nextZoom = clampZoom(value);
+    zoomRef.current = nextZoom;
+    setZoom(nextZoom);
+    return nextZoom;
+  };
   const handleTouchStart = (event: TouchEvent<HTMLDivElement>) => {
+    setGesturing(true);
     if (event.touches.length === 1) {
       event.preventDefault();
       const touch = event.touches[0];
       if (!touch) return;
-      panStart.current = { x: touch.clientX, y: touch.clientY, moveX: move.x, moveY: move.y };
+      panStart.current = { x: touch.clientX, y: touch.clientY, moveX: moveRef.current.x, moveY: moveRef.current.y };
       return;
     }
     if (event.touches.length < 2) return;
     event.preventDefault();
-    pinchStart.current = { distance: touchDistance(event.touches), zoom };
+    const center = touchCenter(event.touches);
+    pinchStart.current = {
+      distance: touchDistance(event.touches),
+      zoom: zoomRef.current,
+      moveX: moveRef.current.x,
+      moveY: moveRef.current.y,
+      centerX: center.x,
+      centerY: center.y,
+    };
   };
   const handleTouchMove = (event: TouchEvent<HTMLDivElement>) => {
     if (event.touches.length === 1) event.preventDefault();
-    if (event.touches.length === 1 && panStart.current && zoom > 1) {
+    if (event.touches.length === 1 && panStart.current && zoomRef.current > 1) {
       const touch = event.touches[0];
       if (!touch) return;
-      const nextX = clampMove(panStart.current.moveX + touch.clientX - panStart.current.x, zoom);
-      const nextY = clampMove(panStart.current.moveY + touch.clientY - panStart.current.y, zoom);
-      setMove({ x: nextX, y: nextY });
+      setSmoothMove(clampMove({
+        x: panStart.current.moveX + touch.clientX - panStart.current.x,
+        y: panStart.current.moveY + touch.clientY - panStart.current.y,
+      }, zoomRef.current));
       return;
     }
     if (event.touches.length < 2 || !pinchStart.current) return;
     event.preventDefault();
     const nextDistance = touchDistance(event.touches);
     if (!nextDistance || !pinchStart.current.distance) return;
-    setZoom(clampZoom(pinchStart.current.zoom * (nextDistance / pinchStart.current.distance)));
+    const nextZoom = setSmoothZoom(pinchStart.current.zoom * (nextDistance / pinchStart.current.distance));
+    const ratio = nextZoom / pinchStart.current.zoom;
+    setSmoothMove(clampMove({
+      x: pinchStart.current.centerX - (pinchStart.current.centerX - pinchStart.current.moveX) * ratio,
+      y: pinchStart.current.centerY - (pinchStart.current.centerY - pinchStart.current.moveY) * ratio,
+    }, nextZoom));
   };
   const handleTouchEnd = (event: TouchEvent<HTMLDivElement>) => {
     if (event.touches.length < 2) pinchStart.current = null;
-    if (event.touches.length === 0) panStart.current = null;
+    if (event.touches.length === 1) {
+      const touch = event.touches[0];
+      panStart.current = touch ? { x: touch.clientX, y: touch.clientY, moveX: moveRef.current.x, moveY: moveRef.current.y } : null;
+    }
+    if (event.touches.length === 0) {
+      panStart.current = null;
+      setGesturing(false);
+    }
   };
   const handleWheel = (event: ReactWheelEvent<HTMLDivElement>) => {
     event.preventDefault();
     event.stopPropagation();
 
     if (event.ctrlKey || event.metaKey) {
-      const nextZoom = clampZoom(zoom - event.deltaY * 0.01);
-      setZoom(nextZoom);
-      setMove((current) => ({
-        x: clampMove(current.x, nextZoom),
-        y: clampMove(current.y, nextZoom),
-      }));
+      const nextZoom = setSmoothZoom(zoomRef.current - event.deltaY * 0.01);
+      setSmoothMove(clampMove(moveRef.current, nextZoom));
       return;
     }
 
-    if (zoom > 1) {
-      setMove((current) => ({
-        x: clampMove(current.x - event.deltaX, zoom),
-        y: clampMove(current.y - event.deltaY, zoom),
-      }));
+    if (zoomRef.current > 1) {
+      setSmoothMove(clampMove({
+        x: moveRef.current.x - event.deltaX,
+        y: moveRef.current.y - event.deltaY,
+      }, zoomRef.current));
     }
   };
   return (
     <div
+      ref={paneRef}
       data-photo-gesture="true"
       className="relative min-w-0 touch-none overflow-hidden border-r border-[#333] bg-[#111] [touch-action:none]"
       onTouchStart={handleTouchStart}
       onTouchMove={handleTouchMove}
       onTouchEnd={handleTouchEnd}
-      onTouchCancel={() => { pinchStart.current = null; }}
+      onTouchCancel={() => { pinchStart.current = null; panStart.current = null; setGesturing(false); }}
       onWheel={handleWheel}
-      onDoubleClick={() => setZoom(1)}
+      onDoubleClick={() => { setSmoothZoom(zoomRef.current > 1 ? 1 : 2); setSmoothMove({ x: 0, y: 0 }); }}
     >
       <ImageWithFallback
         src={src}
         alt={label}
-        className="h-full w-full select-none object-contain transition-transform duration-150"
+        className={cls("h-full w-full select-none object-contain", !gesturing && "transition-transform duration-100 ease-out")}
         fallback={<div className="grid h-full w-full place-items-center bg-[#111] text-[#444]"><ImageIcon size={40} /></div>}
         style={{ transform: `translate(${move.x}px, ${move.y}px) scale(${zoom})` }}
       />
@@ -1166,17 +1330,17 @@ function PhotoStrip({ label, record, active, setActive }: { label: string; recor
 }
 
 function ReportMetric({ label, value }: { label: string; value: string }) {
-  return <div className="border border-[#d0d7de] p-3"><p className="text-[10px] font-black uppercase text-[#667085]">{label}</p><p className="text-lg font-black">{value}</p></div>;
+  return <div className="border border-[#d0d7de] p-3"><p className="khmer-label text-[10px] font-black uppercase text-[#667085]">{label}</p><p className="text-lg font-black">{value}</p></div>;
 }
 
 function ReportHighlight({ label, value }: { label: string; value: string }) {
-  return <div className="border border-[#bfdbfe] bg-[#eef6ff] p-3"><p className="mb-1 text-[10px] font-black uppercase text-[#667085]">{label}</p><p className="text-base font-black text-[#1d4ed8]">{value}</p></div>;
+  return <div className="border border-[#bfdbfe] bg-[#eef6ff] p-3"><p className="khmer-label mb-1 text-[10px] font-black uppercase text-[#667085]">{label}</p><p className="text-base font-black text-[#1d4ed8]">{value}</p></div>;
 }
 
 function ReportMealRow({ category, item, portion }: { category: string; item: string; portion: string }) {
   return (
     <div className="grid grid-cols-[1.1fr_1.5fr_1fr] border-t border-[#e5e7eb] px-3 py-2.5">
-      <p className="text-xs font-semibold text-[#172033]">{category}</p>
+      <p className="khmer-label text-xs font-semibold text-[#172033]">{category}</p>
       <p className="break-anywhere text-xs font-semibold text-[#172033]">{item}</p>
       <p className="text-xs font-semibold text-[#172033]">{portion}</p>
     </div>
@@ -1363,7 +1527,7 @@ function EditRecordModal({ record, client, close, save }: { record: ProgressReco
         <Label text={t("notes")}><TextArea value={notes} onChange={(e) => setNotes(e.target.value)} /></Label>
         <Button disabled={busy} className="w-full" onClick={() => run(async () => {
           const w = Number.parseFloat(weight);
-          await save({ ...record, date: new Date(date).toISOString(), currentWeightKG: w, bmi: calculateBMI(w, client.heightCM), notes });
+          await save({ ...record, date: localDateToISOString(date), currentWeightKG: w, bmi: calculateBMI(w, client.heightCM), notes });
           close();
         })}>{busy ? t("saving") : t("saveEdits")}</Button>
       </div>
@@ -1433,7 +1597,11 @@ function MealPlanScreen({ setView, clientId }: { setView: (view: View) => void; 
           <MealItem label={t("veggieFruit")} item={meal.v} grams={veggieGrams} onClick={() => setSwap("Veggies")} />
         </Card>
         <Card className="text-center text-sm">
-          <p>{t("protein")}: {totalProtein}g | {t("carbs")}: {totalCarbs}g | {t("fats")}: {totalFats}g</p>
+          <div className="grid grid-cols-3 gap-2">
+            <MacroStat label={t("protein")} value={`${totalProtein}g`} />
+            <MacroStat label={t("carbs")} value={`${totalCarbs}g`} />
+            <MacroStat label={t("fats")} value={`${totalFats}g`} />
+          </div>
           <p className="mt-1 font-black text-[#ccff00]">{t("totalMealCals")}: {totalMealCals} kcal</p>
         </Card>
         <div className="grid gap-3 sm:grid-cols-2">
@@ -1518,12 +1686,21 @@ function MealItem({ label, item, grams, onClick }: { label: string; item: FoodLi
   const { t } = useClients();
   return (
     <div className="mb-3">
-      <p className="mb-1 text-xs font-bold text-[#a0a0a5]">{label}</p>
+      <p className="khmer-label mb-1 text-xs font-bold text-[#a0a0a5]">{label}</p>
       <button onClick={onClick} className="flex w-full items-center gap-3 rounded-lg bg-[#2c2c2e] p-3 text-left">
         {item?.imageUri ? <img src={item.imageUri} alt="" className="h-8 w-8 rounded-full object-cover" /> : <span className="text-2xl">{item?.icon || "🍽️"}</span>}
         <span className="flex-1">{item?.name || t("notAvailable")} x {grams}g</span>
         <RefreshCw size={16} className="text-[#ccff00]" />
       </button>
+    </div>
+  );
+}
+
+function MacroStat({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="min-w-0 rounded-lg bg-[#121212] px-2 py-2">
+      <p className="khmer-label min-h-8 text-[11px] font-bold leading-snug text-[#a0a0a5]">{label}</p>
+      <p className="mt-1 font-black text-white">{value}</p>
     </div>
   );
 }
@@ -1543,49 +1720,104 @@ function IngredientSwap({ category, close, select }: { category: "Protein" | "Ca
 function AttendanceScreen({ setView, clientId }: { setView: (view: View) => void; clientId: string }) {
   const { clients, attendance, toggleAttendance, deleteAttendance, settings, t } = useClients();
   const client = clients.find((c) => c.id === clientId);
-  const [month, setMonth] = useState(() => new Date());
+  const [month, setMonth] = useState(() => startOfLocalMonth());
   const [selectedDate, setSelectedDate] = useState("");
   const [note, setNote] = useState("");
   const { busy, run } = useAsyncLock();
   if (!client) return <NotFound title={t("clientNotFound")} back={() => setView({ name: "clients" })} />;
 
-  const monthKey = month.toISOString().slice(0, 7);
-  const monthRecords = attendance.filter((a) => a.clientId === clientId && a.date.startsWith(monthKey)).sort((a, b) => b.date.localeCompare(a.date));
-  const days = new Date(month.getFullYear(), month.getMonth() + 1, 0).getDate();
+  const dateLocale = settings.language === "km" ? "km-KH" : "en-GB";
+  const headerLocale = settings.language === "km" ? "km-KH" : "en-US";
+  const today = new Date();
+  const todayKey = formatLocalDateKey(today);
+  const todayMonthKey = formatLocalMonthKey(today);
+  const { monthKey, leadingEmptyCells, days } = getMonthCalendarGrid(month);
+  const clientAttendance = attendance.filter((a) => a.clientId === clientId);
+  const recordsByDate = new Map<string, AttendanceRecord>();
+  clientAttendance.forEach((record) => {
+    const key = normalizeAttendanceDateKey(record.date);
+    if (key) recordsByDate.set(key, record);
+  });
+  const monthRecords = clientAttendance
+    .filter((a) => normalizeAttendanceDateKey(a.date).startsWith(monthKey))
+    .sort((a, b) => normalizeAttendanceDateKey(b.date).localeCompare(normalizeAttendanceDateKey(a.date)));
+  const weekdays = [t("weekdaySun"), t("weekdayMon"), t("weekdayTue"), t("weekdayWed"), t("weekdayThu"), t("weekdayFri"), t("weekdaySat")];
 
   const openDay = (date: string) => {
-    const existing = attendance.find((a) => a.clientId === clientId && a.date === date);
-    setSelectedDate(date);
+    const normalized = normalizeAttendanceDateKey(date) || date;
+    const existing = recordsByDate.get(normalized);
+    setSelectedDate(normalized);
     setNote(existing?.notes || "");
   };
+
+  const clearSelectedDay = async () => {
+    const matches = clientAttendance.filter((a) => normalizeAttendanceDateKey(a.date) === selectedDate);
+    if (matches.length > 0) {
+      await Promise.all(matches.map((item) => deleteAttendance(item.id)));
+    } else {
+      await deleteAttendance(`${clientId}_${selectedDate}`);
+    }
+    setSelectedDate("");
+  };
+
+  const selectedRecord = selectedDate ? recordsByDate.get(selectedDate) : undefined;
+  const selectedDateLabel = selectedDate ? `${formatDate(selectedDate, dateLocale)} (${selectedDate})` : "";
 
   return (
     <>
       <Header title={t("attendanceTitle")} back={() => setView({ name: "client-detail", clientId })} />
       <div className="space-y-5 px-5 lg:px-8">
-        <Card className="flex items-center gap-4"><Avatar src={client.imageUri} name={client.name} /><div><h2 className="text-xl font-black">{client.name}</h2><p className="text-[#ccff00]">{attendance.filter((a) => a.clientId === clientId && a.attended).length} {t("sessions")}</p></div></Card>
+        <Card className="flex items-center gap-4"><Avatar src={client.imageUri} name={client.name} /><div><h2 className="text-xl font-black">{client.name}</h2><p className="text-[#ccff00]">{clientAttendance.filter((a) => a.attended).length} {t("sessions")}</p></div></Card>
         <Card>
-          <div className="mb-4 flex items-center justify-between">
-            <IconButton label={t("previousMonth")} onClick={() => setMonth(new Date(month.getFullYear(), month.getMonth() - 1, 1))}><ChevronLeft size={20} /></IconButton>
-            <h3 className="font-black">{month.toLocaleDateString(settings.language === "km" ? "km-KH" : "en-US", { month: "long", year: "numeric" })}</h3>
-            <IconButton label={t("nextMonth")} onClick={() => setMonth(new Date(month.getFullYear(), month.getMonth() + 1, 1))}><ChevronRight size={20} /></IconButton>
+          <div className="mb-4 flex items-center justify-between gap-2">
+            <IconButton label={t("previousMonth")} onClick={() => setMonth((current) => shiftLocalMonth(current, -1))}><ChevronLeft size={20} /></IconButton>
+            <div className="flex flex-col items-center gap-1 text-center">
+              <h3 className="font-black">{month.toLocaleDateString(headerLocale, { month: "long", year: "numeric" })}</h3>
+              {monthKey !== todayMonthKey && (
+                <button type="button" onClick={() => setMonth(startOfLocalMonth())} className="text-xs font-bold text-[#ccff00] hover:underline">{t("today")}</button>
+              )}
+            </div>
+            <IconButton label={t("nextMonth")} onClick={() => setMonth((current) => shiftLocalMonth(current, 1))}><ChevronRight size={20} /></IconButton>
           </div>
-          <div className="grid grid-cols-7 gap-2">
-            {Array.from({ length: days }, (_, i) => {
-              const date = `${monthKey}-${String(i + 1).padStart(2, "0")}`;
-              const record = attendance.find((a) => a.clientId === clientId && a.date === date);
-              return <button key={date} onClick={() => openDay(date)} className={cls("aspect-square rounded-lg border border-[#3a3a3c] bg-[#121212] text-sm font-bold", record?.attended && "bg-[#ccff00] text-black", record && !record.attended && "bg-[#ff453a] text-white")}>{i + 1}</button>;
+          <div className="mb-2 grid grid-cols-7 gap-1.5 text-center text-xs font-bold text-[#a0a0a5] sm:gap-2">
+            {weekdays.map((label, index) => <div key={index} className="py-1">{label}</div>)}
+          </div>
+          <div className="grid grid-cols-7 gap-1.5 sm:gap-2">
+            {Array.from({ length: leadingEmptyCells }, (_, i) => <div key={`empty-${monthKey}-${i}`} aria-hidden="true" />)}
+            {days.map(({ day, dateKey }) => {
+              const record = recordsByDate.get(dateKey);
+              const isToday = dateKey === todayKey;
+              return (
+                <button
+                  key={dateKey}
+                  type="button"
+                  aria-label={formatDate(dateKey, dateLocale)}
+                  onClick={() => openDay(dateKey)}
+                  className={cls(
+                    "relative flex aspect-square items-center justify-center rounded-lg border text-sm font-bold transition",
+                    record?.attended
+                      ? "border-[#ccff00] bg-[#ccff00] text-black"
+                      : record
+                        ? "border-[#ff453a] bg-[#ff453a] text-white"
+                        : "border-[#3a3a3c] bg-[#121212] text-white hover:border-[#ccff00]/60",
+                    isToday && "ring-2 ring-white/80 ring-offset-1 ring-offset-[#1e1e1e]"
+                  )}
+                >
+                  <span>{day}</span>
+                  {record?.notes?.trim() && <span className={cls("absolute bottom-1 h-1.5 w-1.5 rounded-full", record.attended ? "bg-black/70" : "bg-white/90")} />}
+                </button>
+              );
             })}
           </div>
         </Card>
-        <Card><h3 className="mb-3 font-black">{t("progressHistory")}</h3>{monthRecords.map((item) => <AttendanceRow key={item.id} item={item} />)}{!monthRecords.length && <p className="text-center text-[#a0a0a5]">{t("noRecordsThisMonth")}</p>}</Card>
+        <Card><h3 className="mb-3 font-black">{t("progressHistory")}</h3>{monthRecords.map((item) => <AttendanceRow key={item.id} item={item} onSelect={() => openDay(item.date)} />)}{!monthRecords.length && <p className="text-center text-[#a0a0a5]">{t("noRecordsThisMonth")}</p>}</Card>
       </div>
       {selectedDate && (
-        <Modal title={selectedDate} close={() => setSelectedDate("")}>
+        <Modal title={selectedDateLabel} close={() => setSelectedDate("")}>
           <div className="space-y-4">
             <TextArea value={note} onChange={(e) => setNote(e.target.value)} placeholder={t("addNotePlaceholder")} />
             <div className="grid grid-cols-2 gap-3"><Button disabled={busy} onClick={() => run(async () => { await toggleAttendance(clientId, selectedDate, note, true); setSelectedDate(""); })}>{t("markAttended")}</Button><Button disabled={busy} variant="danger" onClick={() => run(async () => { await toggleAttendance(clientId, selectedDate, note, false); setSelectedDate(""); })}>{t("markAbsent")}</Button></div>
-            <Button variant="ghost" disabled={busy} className="w-full" onClick={() => run(async () => { await deleteAttendance(`${clientId}_${selectedDate}`); setSelectedDate(""); })}><Trash2 size={18} /> {t("clearRecord")}</Button>
+            {selectedRecord && <Button variant="ghost" disabled={busy} className="w-full" onClick={() => run(clearSelectedDay)}><Trash2 size={18} /> {t("clearRecord")}</Button>}
           </div>
         </Modal>
       )}
@@ -1593,9 +1825,18 @@ function AttendanceScreen({ setView, clientId }: { setView: (view: View) => void
   );
 }
 
-function AttendanceRow({ item }: { item: AttendanceRecord }) {
-  const { t } = useClients();
-  return <div className="mb-2 rounded-lg bg-[#2c2c2e] p-3"><div className="flex justify-between"><b>{formatDate(item.date)}</b><span className={item.attended ? "text-[#ccff00]" : "text-[#ff453a]"}>{item.attended ? t("attended") : t("absent")}</span></div>{item.notes && <p className="mt-1 text-sm text-[#a0a0a5]">{item.notes}</p>}</div>;
+function AttendanceRow({ item, onSelect }: { item: AttendanceRecord; onSelect?: () => void }) {
+  const { settings, t } = useClients();
+  const locale = settings.language === "km" ? "km-KH" : "en-GB";
+  return (
+    <button type="button" onClick={onSelect} className="mb-2 block w-full rounded-lg bg-[#2c2c2e] p-3 text-left transition hover:bg-[#363638]">
+      <div className="flex justify-between gap-2">
+        <b>{formatDate(item.date, locale)}</b>
+        <span className={item.attended ? "text-[#ccff00]" : "text-[#ff453a]"}>{item.attended ? t("attended") : t("absent")}</span>
+      </div>
+      {item.notes && <p className="mt-1 text-sm text-[#a0a0a5]">{item.notes}</p>}
+    </button>
+  );
 }
 
 function IngredientsScreen({ setView }: { setView: (view: View) => void }) {
@@ -1677,15 +1918,20 @@ function AddIngredientScreen({ setView, ingredientId }: { setView: (view: View) 
 
 function FinanceScreen() {
   const { payments, clients, t, settings, addPayment, deletePayment } = useClients();
-  const [viewDate, setViewDate] = useState(new Date());
+  const [viewDate, setViewDate] = useState(() => startOfLocalMonth());
   const monthKey = viewDate.toLocaleDateString(settings.language === "km" ? "km-KH" : "en-US", { month: "long", year: "numeric" });
-  const filtered = payments.filter((p) => { const date = new Date(p.date); return date.getMonth() === viewDate.getMonth() && date.getFullYear() === viewDate.getFullYear(); }).sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+  const filtered = payments
+    .filter((p) => {
+      const date = parseLocalDate(p.date);
+      return date !== null && date.getMonth() === viewDate.getMonth() && date.getFullYear() === viewDate.getFullYear();
+    })
+    .sort((a, b) => (parseLocalDate(b.date)?.getTime() || 0) - (parseLocalDate(a.date)?.getTime() || 0));
   const total = filtered.reduce((sum, p) => sum + p.amount, 0);
   return (
     <>
       <Header title={t("financeTitle")} />
       <div className="space-y-5 px-5 lg:px-8">
-        <div className="flex items-center justify-between"><IconButton label={t("previousMonth")} onClick={() => setViewDate(new Date(viewDate.getFullYear(), viewDate.getMonth() - 1, 1))}><ChevronLeft size={20} /></IconButton><h2 className="font-black">{monthKey}</h2><IconButton label={t("nextMonth")} onClick={() => setViewDate(new Date(viewDate.getFullYear(), viewDate.getMonth() + 1, 1))}><ChevronRight size={20} /></IconButton></div>
+        <div className="flex items-center justify-between"><IconButton label={t("previousMonth")} onClick={() => setViewDate((current) => shiftLocalMonth(current, -1))}><ChevronLeft size={20} /></IconButton><h2 className="font-black">{monthKey}</h2><IconButton label={t("nextMonth")} onClick={() => setViewDate((current) => shiftLocalMonth(current, 1))}><ChevronRight size={20} /></IconButton></div>
         <div className="rounded-2xl bg-[#ccff00] p-6 text-center text-black"><p className="font-bold opacity-75">{t("totalRevenue")}</p><p className="break-anywhere text-4xl font-black sm:text-5xl">${total.toLocaleString()}</p><p className="mt-2 rounded-full bg-black/10 px-3 py-1 text-sm font-bold">{filtered.length} {t("paymentsLabel")}</p></div>
         <div className="grid gap-3">{filtered.map((p) => <PaymentRow key={p.id} payment={p} client={clients.find((c) => c.id === p.clientId)} save={addPayment} remove={deletePayment} />)}{!filtered.length && <p className="py-10 text-center text-[#a0a0a5]">{t("noRecords")}</p>}</div>
       </div>
@@ -1932,7 +2178,7 @@ function AdminUserModal({ profile, close, updateProfile, updateSubscription, del
 function Modal({ title, close, children }: { title: string; close: () => void; children: ReactNode }) {
   const { t } = useClients();
   return (
-    <div className="fixed inset-0 z-[100] grid place-items-end bg-black/75 p-0 sm:place-items-center sm:p-5">
+    <div className="fixed inset-0 z-[100] grid place-items-end bg-black/75 pb-0 pl-0 pr-0 pt-[env(safe-area-inset-top)] sm:place-items-center sm:p-5">
       <div className="max-h-[92vh] w-full overflow-auto rounded-t-2xl border border-[#3a3a3c] bg-[#1e1e1e] p-5 shadow-2xl sm:max-w-lg sm:rounded-2xl">
         <div className="mb-4 flex items-center justify-between gap-3">
           <h2 className="text-xl font-black">{title}</h2>

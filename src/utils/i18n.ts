@@ -1,4 +1,4 @@
-﻿export const translations = {
+export const translations = {
   en: {
     tabClients: "Clients",
     tabIngredients: "Ingredients",
@@ -123,6 +123,13 @@
     clearRecord: "Clear Record",
     previousMonth: "Previous month",
     nextMonth: "Next month",
+    weekdaySun: "Sun",
+    weekdayMon: "Mon",
+    weekdayTue: "Tue",
+    weekdayWed: "Wed",
+    weekdayThu: "Thu",
+    weekdayFri: "Fri",
+    weekdaySat: "Sat",
     targetKGMonthLoss: "Target kg/month (Loss):",
     targetKGMonthGain: "Target kg/month (Gain):",
     modifierKcal: "Modifier (kcal)",
@@ -439,6 +446,13 @@
     clearRecord: "សម្អាតកំណត់ត្រា",
     previousMonth: "ខែមុន",
     nextMonth: "ខែបន្ទាប់",
+    weekdaySun: "អា",
+    weekdayMon: "ច",
+    weekdayTue: "អ",
+    weekdayWed: "ព",
+    weekdayThu: "ព្រ",
+    weekdayFri: "សុ",
+    weekdaySat: "ស",
     targetKGMonthLoss: "គោលដៅ គក/ខែ (បញ្ចុះ):",
     targetKGMonthGain: "គោលដៅ គក/ខែ (បង្កើន):",
     modifierKcal: "កែប្រែ (kcal)",
