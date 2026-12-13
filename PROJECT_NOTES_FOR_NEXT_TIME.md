@@ -1,14 +1,15 @@
 # ClientTracking Web - Notes For Next Time
 
-Last updated: 2026-05-21
+Last updated: 2026-12-13
 
 This project is the web version of the `clientTracking - V15` React Native mobile app. It is built with Next.js so it can run on desktop and phone browsers.
 
 ## Main Project
 
-- Local folder: `D:\ClientTracking\clientTracking-web\clienttracking-web-next`
+- Local folder: `D:\ClientTracking\clientTracking-web-v1\clienttracking-web-next`
 - GitHub repo: `https://github.com/ClientTracking-Creator/Web`
-- Live Vercel app: `https://clienttracking-web-next.vercel.app`
+- GitHub & Vercel account email: `kimreachlovefamily9@gmail.com` (GitHub account: `ClientTracking-Creator` / `gh` profile: `kimreachlovefamily9-stack`)
+- Live Vercel app: `https://clienttracking.vercel.app`
 - Framework: Next.js + React + TypeScript
 - Main app screen/file: `src/app/page.tsx`
 
@@ -22,7 +23,10 @@ Purpose:
 - Gives the free web URL.
 
 Live app:
-- `https://clienttracking-web-next.vercel.app`
+- `https://clienttracking.vercel.app`
+
+Account:
+- Login email: `kimreachlovefamily9@gmail.com`
 
 Important:
 - Production branch should be `main`.
@@ -32,12 +36,12 @@ Important:
 Deploy from terminal:
 
 ```powershell
-cd D:\ClientTracking\clientTracking-web\clienttracking-web-next
+cd D:\ClientTracking\clientTracking-web-v1\clienttracking-web-next
 npm run build
 npx vercel --prod --yes
 ```
 
-After deploy, Vercel should show `Aliased https://clienttracking-web-next.vercel.app`.
+After deploy, Vercel should show `Aliased https://clienttracking.vercel.app`.
 
 ### 2. GitHub
 
@@ -45,10 +49,14 @@ Purpose:
 - Saves the code online.
 - Lets Vercel deploy from the repo.
 
+Account:
+- GitHub login email: `kimreachlovefamily9@gmail.com`
+- GitHub account: `ClientTracking-Creator` (`gh auth switch --user kimreachlovefamily9-stack`)
+
 Push changes:
 
 ```powershell
-cd D:\ClientTracking\clientTracking-web\clienttracking-web-next
+cd D:\ClientTracking\clientTracking-web-v1\clienttracking-web-next
 git status
 git add .
 git commit -m "Describe what changed"
